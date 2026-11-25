@@ -109,6 +109,20 @@
       user-select: text;
       -webkit-user-select: text;
     }
+    /* 日付・時刻の入力欄：iPhone の Safari は独自の灰色の枠で描き、指定した幅より広がって隣と重なるので、
+       標準の見た目を外して幅に収める。狭い画面では余白と文字を少し小さくする */
+    .dt-cell { min-width: 0; }
+    .dt-input { display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box;
+      -webkit-appearance: none; appearance: none; background-color: #fff; min-height: 2.5rem; }
+    .dt-input::-webkit-date-and-time-value { text-align: left; margin: 0; }
+    .dt-input::-webkit-datetime-edit { padding: 0; }
+    @media (max-width: 480px) {
+      .dt-row { column-gap: 0.5rem !important; }
+      .dt-input { padding: 0.45rem 0.5rem !important; font-size: 13px !important; min-height: 2.25rem; }
+      .dt-input::-webkit-calendar-picker-indicator { margin-left: 2px; padding: 0; width: 14px; height: 14px; }
+    }
+    /* スクロールしても時刻の見出しが画面上端についてくる（浮いている間は影をつける） */
+    [data-float-head].is-floating { box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12); }
     .timeline-grid { display: grid; grid-template-columns: 165px repeat(24, minmax(72px, 1fr)); }
     @media (min-width: 768px) {
       .timeline-grid { grid-template-columns: 230px repeat(24, minmax(72px, 1fr)); }
@@ -327,11 +341,11 @@
             <div class="grid grid-cols-2 gap-2">
               <div>
                 <label id="uiMoveStartLabel" for="moveStartTime" class="block text-[11px] font-bold text-indigo-900 mb-0.5">開始時間</label>
-                <input type="time" id="moveStartTime" oninput="validateMoveForm()" class="w-full border border-indigo-300 rounded-lg p-1.5 text-sm bg-white" />
+                <input type="time" id="moveStartTime" oninput="validateMoveForm()" class="dt-input w-full border border-indigo-300 rounded-lg p-1.5 text-sm bg-white" />
               </div>
               <div>
                 <label id="uiMoveEndLabel" for="moveEndTime" class="block text-[11px] font-bold text-indigo-900 mb-0.5">終了時間</label>
-                <input type="time" id="moveEndTime" oninput="validateMoveForm()" class="w-full border border-indigo-300 rounded-lg p-1.5 text-sm bg-white" />
+                <input type="time" id="moveEndTime" oninput="validateMoveForm()" class="dt-input w-full border border-indigo-300 rounded-lg p-1.5 text-sm bg-white" />
               </div>
             </div>
             <p id="moveDateNote" class="text-[10.5px] text-indigo-800"></p>
@@ -381,25 +395,25 @@
             <p id="uiNameHint" class="text-[10.5px] leading-snug text-slate-500 mt-1"></p>
         </div>
         <!-- 開始：日付と時間を横並び -->
-        <div class="grid grid-cols-2 gap-3">
-          <div>
+        <div class="dt-row grid grid-cols-2 gap-3">
+          <div class="dt-cell">
             <label id="uiLblStartDate" class="block text-xs font-bold text-slate-600 mb-1">開始日付</label>
-            <input type="date" id="modalStartDate" onchange="handleStartDateChange()" required class="w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
+            <input type="date" id="modalStartDate" onchange="handleStartDateChange()" required class="dt-input w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
           </div>
-          <div>
+          <div class="dt-cell">
             <label id="uiLblStartTime" class="block text-xs font-bold text-slate-600 mb-1">開始時間</label>
-            <input type="time" id="modalStartTime" onchange="handleStartTimeChange()" required class="w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
+            <input type="time" id="modalStartTime" onchange="handleStartTimeChange()" required class="dt-input w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
           </div>
         </div>
         <!-- 終了：日付と時間を横並び -->
-        <div class="grid grid-cols-2 gap-3">
-          <div>
+        <div class="dt-row grid grid-cols-2 gap-3">
+          <div class="dt-cell">
             <label id="uiLblEndDate" class="block text-xs font-bold text-slate-600 mb-1">終了日付</label>
-            <input type="date" id="modalEndDate" required class="w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
+            <input type="date" id="modalEndDate" required class="dt-input w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
           </div>
-          <div>
+          <div class="dt-cell">
             <label id="uiLblEndTime" class="block text-xs font-bold text-slate-600 mb-1">終了時間</label>
-            <input type="time" id="modalEndTime" required class="w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
+            <input type="time" id="modalEndTime" required class="dt-input w-full border border-slate-300 rounded-lg p-2.5 text-sm" />
           </div>
         </div>
         <!-- 備考 -->
@@ -2066,7 +2080,34 @@
           : `${start.getFullYear()}年${start.getMonth()+1}月${start.getDate()}日 〜 ${end.getMonth()+1}月${end.getDate()}日`;
         renderWeekView(container);
       }
+      updateFloatingHeads();
     }
+
+    // 時刻の見出し（日表示の 0〜23 時／週表示の曜日）を、画面を下にスクロールしても上端に表示し続ける。
+    //   予約表は横スクロールの枠の中にあり、CSS の sticky だけでは画面のスクロールについてこないため、
+    //   見出しを縦方向だけずらす（横スクロールとの位置合わせはそのまま保たれる）
+    function updateFloatingHeads() {
+      const container = document.getElementById('calendarContainer');
+      if (!container) return;
+      container.querySelectorAll('[data-float-head]').forEach(head => {
+        const prev = Number(head.dataset.floatOffset || 0);
+        const box = head.parentElement.getBoundingClientRect();
+        const naturalTop = head.getBoundingClientRect().top - prev;
+        const maxOffset = Math.max(0, box.bottom - naturalTop - head.offsetHeight);
+        const offset = Math.min(maxOffset, Math.max(0, -naturalTop));
+        if (offset === prev) return;
+        head.dataset.floatOffset = String(offset);
+        head.style.transform = offset > 0 ? `translateY(${offset}px)` : '';
+        head.classList.toggle('is-floating', offset > 0);
+      });
+    }
+    let floatHeadFrame = 0;
+    function scheduleFloatingHeads() {
+      if (floatHeadFrame) return;
+      floatHeadFrame = requestAnimationFrame(() => { floatHeadFrame = 0; updateFloatingHeads(); });
+    }
+    window.addEventListener('scroll', scheduleFloatingHeads, { passive: true });
+    window.addEventListener('resize', scheduleFloatingHeads);
 
     function fitReservationBarFonts() {
       document.querySelectorAll('.res-bar').forEach(bar => {
@@ -2100,7 +2141,7 @@
     function renderDayTimeline(container, eqs, dateStr) {
       const isTodayView = dateStr === formatDateStr(jstNow());
       let html = `<div id="timelineWrapper" class="min-w-[1893px] md:min-w-[1958px] relative">`;
-      html += `<div class="timeline-grid bg-slate-100 border-b border-slate-300 text-xs font-bold text-slate-600 sticky top-0 z-30">`;
+      html += `<div data-float-head class="timeline-grid bg-slate-100 border-b border-slate-300 text-xs font-bold text-slate-600 sticky top-0 z-30">`;
       html += `<div class="p-2.5 border-r border-slate-300 sticky left-0 bg-slate-100 z-40 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.12)]">${escapeHtml(t('eqColHeader'))}</div>`;
       for (let h = 0; h < 24; h++) {
         html += `<div class="p-2 border-r border-slate-200 text-center">${h}</div>`;
@@ -2688,7 +2729,7 @@
 
       const hourHeight = WEEK_HOUR_HEIGHT;
       html += `<div class="min-w-[860px]">`;
-      html += `<div class="week-grid bg-slate-100 border-b border-slate-300 text-xs font-bold text-center sticky top-0 z-20">`;
+      html += `<div data-float-head class="week-grid bg-slate-100 border-b border-slate-300 text-xs font-bold text-center sticky top-0 z-30">`;
       html += `<div class="p-2.5 border-r border-slate-300 text-slate-500">${escapeHtml(t('weekTimeCol'))}</div>`;
       days.forEach(d => {
         const isToday = d.str === todayStr;
