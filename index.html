@@ -128,6 +128,9 @@
       .timeline-grid { grid-template-columns: 230px repeat(24, minmax(72px, 1fr)); }
     }
     .week-grid { display: grid; grid-template-columns: 64px repeat(7, minmax(110px, 1fr)); }
+    /* 保存中（サーバーの返事待ち）の予約：薄い斜線で表示し、触れないようにする */
+    .res-pending { opacity: 0.6; pointer-events: none;
+      background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.35) 0 6px, transparent 6px 12px); }
     .res-bar { transition: box-shadow 0.15s, background-color 0.15s, transform 0.15s; }
     /* 現在時刻の表示（日表示：縦線＋時刻ラベル／週表示：横線） */
     .now-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ef4444; box-shadow: 0 0 0 1px rgba(255,255,255,0.7); }
@@ -2107,6 +2110,12 @@
       floatHeadFrame = requestAnimationFrame(() => { floatHeadFrame = 0; updateFloatingHeads(); });
     }
     window.addEventListener('scroll', scheduleFloatingHeads, { passive: true });
+    // 保存の送信中にタブを閉じようとしたら確認する（保存が終わっていない可能性があるため）
+    window.addEventListener('beforeunload', e => {
+      if (!isSyncing) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
     window.addEventListener('resize', scheduleFloatingHeads);
 
     function fitReservationBarFonts() {
@@ -2203,7 +2212,7 @@
             ontouchstart="handleBarTouchStart(event, this.dataset.resId)"
             title="${escapeHtml(tip)}"
             style="left:${leftPct}%; width:${widthPct}%;"
-            class="res-bar absolute top-1.5 bottom-1.5 border-2 rounded px-1.5 text-xs font-bold flex items-center overflow-hidden shadow-sm cursor-pointer z-10 ${barCls}">
+            class="res-bar absolute top-1.5 bottom-1.5 border-2 rounded px-1.5 text-xs font-bold flex items-center overflow-hidden shadow-sm cursor-pointer z-10 ${barCls}${item._pending ? ' res-pending' : ''}">
             ${seg.startsBefore ? `<i class="fa-solid fa-caret-left text-[10px] ${iconCls} mr-0.5 shrink-0"></i>` : ''}${mine ? '<i class="fa-solid fa-user text-[9px] mr-1 shrink-0"></i>' : ''}${item.seriesId ? `<i class="fa-solid fa-rotate text-[9px] ${iconCls} mr-0.5 shrink-0"></i>` : ''}<span class="res-label whitespace-nowrap overflow-hidden leading-none">${escapeHtml(rawText)}</span>${seg.endsAfter ? `<i class="fa-solid fa-caret-right text-[10px] ${iconCls} ml-auto pl-0.5 shrink-0"></i>` : ''}
           </div>`;
         });
@@ -2601,7 +2610,9 @@
     }
 
     async function executePendingMove() {
-      if (!pendingMoveData || isSyncing) return;
+      if (!pendingMoveData) return;
+      if (isSyncing && !(await waitForSync('confirmMoveBtn', 'moveConfirmModal'))) return;
+      if (!pendingMoveData) return;
       const r = validateMoveForm();
       if (r.error) return;
       const updatedItem = r.item;
@@ -2784,7 +2795,7 @@
           html += `<div data-res-id="${escapeHtml(item.id)}" onclick="event.stopPropagation(); openEditModal(this.dataset.resId)"
             style="top:${topPx}px; height:${heightPx}px;"
             title="${escapeHtml(tip)}"
-            class="absolute left-1 right-1 ${weekBarCls} rounded-md px-1.5 py-0.5 ${fontSizeClass} shadow-sm cursor-pointer overflow-hidden flex flex-col justify-center border z-10">
+            class="absolute left-1 right-1 ${weekBarCls} rounded-md px-1.5 py-0.5 ${fontSizeClass} shadow-sm cursor-pointer overflow-hidden flex flex-col justify-center border z-10${item._pending ? ' res-pending' : ''}">
             <div class="font-bold leading-tight whitespace-nowrap overflow-hidden">${mine ? '<i class="fa-solid fa-user text-[8px] mr-1"></i>' : ''}${escapeHtml(timeText)} ${escapeHtml(item.title)}</div>
             ${item.notes && heightPx >= 32 ? `<div class="text-[9.5px] ${mine ? 'text-emerald-50' : 'text-indigo-700'} whitespace-nowrap overflow-hidden">${escapeHtml(item.notes)}</div>` : ''}
           </div>`;
@@ -2946,7 +2957,7 @@
 
     function openEditModal(id) {
       const item = reservations.find(r => String(r.id) === String(id));
-      if (!item) return;
+      if (!item || item._pending) return;
       autoEndNextDay = null;
       updateNameSuggestions();
       editingId = String(item.id);
@@ -2994,9 +3005,38 @@
       else showEl('repeatCountBox');
     }
 
+    // 新規予約の入力内容の控え（登録できなかったときに画面を開き直して戻すため）
+    function readBookingForm() {
+      const v = id => document.getElementById(id).value;
+      return { eq: v('modalEquipment'), name: v('modalName'), sDate: v('modalStartDate'), sTime: v('modalStartTime'),
+        eDate: v('modalEndDate'), eTime: v('modalEndTime'), notes: v('modalNotes'),
+        rep: v('modalRepeatType'), count: v('modalRepeatCount') };
+    }
+    function reopenBookingModal(f) {
+      if (!isUnlocked || !f) return;
+      openNewModal(f.eq, f.sDate, f.sTime, f.eTime);
+      const set = (id, val) => { document.getElementById(id).value = val; };
+      set('modalName', f.name); set('modalEndDate', f.eDate); set('modalEndTime', f.eTime); set('modalNotes', f.notes);
+      set('modalRepeatType', f.rep); set('modalRepeatCount', f.count);
+      if (f.rep !== 'none') showEl('repeatCountBox');
+    }
+
+    // 前の保存（裏で送信中）が終わるまで待つ。待っている間に画面を閉じたら false
+    async function waitForSync(btnId, modalId) {
+      if (!isSyncing) return true;
+      const btn = document.getElementById(btnId);
+      const label = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = t('btnSaving');
+      for (let waited = 0; isSyncing && waited < FETCH_TIMEOUT_MS + 10000; waited += 100) await sleep(100);
+      btn.disabled = false;
+      btn.textContent = label;
+      return !isSyncing && isModalOpen(modalId);
+    }
+
     async function saveBooking(e) {
       e.preventDefault();
-      if (isSyncing) return;
+      if (isSyncing && !(await waitForSync('saveSubmitBtn', 'bookingModal'))) return;
 
       const eq = document.getElementById('modalEquipment').value;
       const title = document.getElementById('modalName').value.trim();
@@ -3127,9 +3167,23 @@
             return;
           }
 
-          const res = await sendTransaction({ action: "add", items: candidateItems });
+          // 返事を待たずに画面を閉じ、予約を「保存中」として先に表示する（予定の変更と同じ流れ）。
+          // 重複などの最終確認はサーバーが1件ずつ順番に行い、登録できなかったときは入力内容を戻して画面を開き直す
+          const formSnapshot = readBookingForm();
+          candidateItems.forEach(c => { c._pending = true; });
+          reservations = reservations.concat(candidateItems.map(c => ({ ...c })));
+          closeBookingModal();
+          renderCalendar();
+
+          const res = await sendTransaction({ action: "add", items: candidateItems.map(({ _pending, ...rest }) => rest) });
+          // 通信に失敗してサーバーの一覧を受け取れなかった場合も、「保存中」の表示は消す
+          if (reservations.some(r => r._pending)) {
+            reservations = reservations.filter(r => !r._pending);
+            if (isUnlocked) renderCalendar();
+          }
           if (res.status !== "success") {
             notifyFailure(res, t('opFailed'));
+            if (res.status !== "network") reopenBookingModal(formSnapshot);
             return;
           }
           // 登録できなかった分があれば、理由ごとに知らせる
@@ -3139,10 +3193,10 @@
           if (res.skippedInvalid > 0) notes2.push(t('addInvalidSkipped', { n: res.skippedInvalid }));
           if (res.added === 0) {
             alert(notes2.join('\n') || t('addAllConflict'));
+            reopenBookingModal(formSnapshot);
             return;
           }
           if (notes2.length) alert(notes2.join('\n'));
-          closeBookingModal();
         }
       } finally {
         btn.disabled = false;
