@@ -131,6 +131,8 @@
     /* 保存中（サーバーの返事待ち）の予約：薄い斜線で表示し、触れないようにする */
     .res-pending { opacity: 0.6; pointer-events: none;
       background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.35) 0 6px, transparent 6px 12px); }
+    /* 削除の送信中：さらに薄く灰色にして取り消し線 */
+    .res-deleting { opacity: 0.4; filter: grayscale(1); text-decoration: line-through; }
     .res-bar { transition: box-shadow 0.15s, background-color 0.15s, transform 0.15s; }
     /* 現在時刻の表示（日表示：縦線＋時刻ラベル／週表示：横線） */
     .now-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ef4444; box-shadow: 0 0 0 1px rgba(255,255,255,0.7); }
@@ -2212,7 +2214,7 @@
             ontouchstart="handleBarTouchStart(event, this.dataset.resId)"
             title="${escapeHtml(tip)}"
             style="left:${leftPct}%; width:${widthPct}%;"
-            class="res-bar absolute top-1.5 bottom-1.5 border-2 rounded px-1.5 text-xs font-bold flex items-center overflow-hidden shadow-sm cursor-pointer z-10 ${barCls}${item._pending ? ' res-pending' : ''}">
+            class="res-bar absolute top-1.5 bottom-1.5 border-2 rounded px-1.5 text-xs font-bold flex items-center overflow-hidden shadow-sm cursor-pointer z-10 ${barCls}${item._pending ? ' res-pending' : ''}${item._deleting ? ' res-deleting' : ''}">
             ${seg.startsBefore ? `<i class="fa-solid fa-caret-left text-[10px] ${iconCls} mr-0.5 shrink-0"></i>` : ''}${mine ? '<i class="fa-solid fa-user text-[9px] mr-1 shrink-0"></i>' : ''}${item.seriesId ? `<i class="fa-solid fa-rotate text-[9px] ${iconCls} mr-0.5 shrink-0"></i>` : ''}<span class="res-label whitespace-nowrap overflow-hidden leading-none">${escapeHtml(rawText)}</span>${seg.endsAfter ? `<i class="fa-solid fa-caret-right text-[10px] ${iconCls} ml-auto pl-0.5 shrink-0"></i>` : ''}
           </div>`;
         });
@@ -2624,8 +2626,9 @@
 
       try {
         hideEl('moveConfirmModal');
-        // 失敗したときは sendTransaction が手元のデータで描き直すので、バーは元の位置に戻る
-        const res = await sendTransaction({ action: "update", item: updatedItem });
+        // 移動先に斜線（保存中）で表示しておく。失敗したときはバーが元の位置に戻る
+        const res = await sendWithPending({ action: "update", item: updatedItem },
+          list => list.map(x => String(x.id) === String(updatedItem.id) ? { ...updatedItem, _pending: true } : x));
         notifyFailure(res, t('opFailed'));
       } finally {
         btn.disabled = false;
@@ -2795,7 +2798,7 @@
           html += `<div data-res-id="${escapeHtml(item.id)}" onclick="event.stopPropagation(); openEditModal(this.dataset.resId)"
             style="top:${topPx}px; height:${heightPx}px;"
             title="${escapeHtml(tip)}"
-            class="absolute left-1 right-1 ${weekBarCls} rounded-md px-1.5 py-0.5 ${fontSizeClass} shadow-sm cursor-pointer overflow-hidden flex flex-col justify-center border z-10${item._pending ? ' res-pending' : ''}">
+            class="absolute left-1 right-1 ${weekBarCls} rounded-md px-1.5 py-0.5 ${fontSizeClass} shadow-sm cursor-pointer overflow-hidden flex flex-col justify-center border z-10${item._pending ? ' res-pending' : ''}${item._deleting ? ' res-deleting' : ''}">
             <div class="font-bold leading-tight whitespace-nowrap overflow-hidden">${mine ? '<i class="fa-solid fa-user text-[8px] mr-1"></i>' : ''}${escapeHtml(timeText)} ${escapeHtml(item.title)}</div>
             ${item.notes && heightPx >= 32 ? `<div class="text-[9.5px] ${mine ? 'text-emerald-50' : 'text-indigo-700'} whitespace-nowrap overflow-hidden">${escapeHtml(item.notes)}</div>` : ''}
           </div>`;
@@ -3025,12 +3028,12 @@
     async function waitForSync(btnId, modalId) {
       if (!isSyncing) return true;
       const btn = document.getElementById(btnId);
-      const label = btn.textContent;
+      const label = btn.innerHTML; // アイコン付きのボタンもあるので中身ごと控える
       btn.disabled = true;
       btn.textContent = t('btnSaving');
       for (let waited = 0; isSyncing && waited < FETCH_TIMEOUT_MS + 10000; waited += 100) await sleep(100);
       btn.disabled = false;
-      btn.textContent = label;
+      btn.innerHTML = label;
       return !isSyncing && isModalOpen(modalId);
     }
 
@@ -3211,8 +3214,23 @@
       return out;
     }
 
+    // 変更を送る間、予約表を「送信後の姿」に仮に書き換えて表示する（斜線＝保存中）。
+    //   返事が来ればサーバーの一覧で置き換わり、通信に失敗したときは元の表示に戻す
+    async function sendWithPending(payload, applyFn) {
+      const before = reservations;
+      reservations = applyFn(reservations.map(r => ({ ...r })));
+      renderCalendar();
+      const res = await sendTransaction(payload);
+      if (reservations.some(r => r._pending || r._deleting)) {
+        reservations = before;
+        if (isUnlocked) renderCalendar();
+      }
+      return res;
+    }
+
     async function deleteCurrentBooking() {
-      if (!editingId || isSyncing) return;
+      if (!editingId) return;
+      if (isSyncing && !(await waitForSync('deleteBtn', 'bookingModal'))) return;
       const orig = reservations.find(r => String(r.id) === String(editingId));
       if (!orig) return;
 
@@ -3226,9 +3244,14 @@
       if (!confirm(confirmMsg)) return;
 
       closeBookingModal();
+      // 消える予定の予約を、灰色の斜線＋取り消し線で表示しておく
+      const isTarget = scope === 'future'
+        ? r => r.seriesId === orig.seriesId && r.date >= orig.date
+        : r => String(r.id) === String(orig.id);
+      const markDeleting = list => list.map(r => isTarget(r) ? { ...r, _pending: true, _deleting: true } : r);
       const res = scope === 'future'
-        ? await sendTransaction({ action: "deleteSeries", seriesId: orig.seriesId, fromDate: orig.date, expected: seriesSnapshot(orig.seriesId, orig.date) })
-        : await sendTransaction({ action: "delete", id: orig.id, updatedAt: orig.updatedAt });
+        ? await sendWithPending({ action: "deleteSeries", seriesId: orig.seriesId, fromDate: orig.date, expected: seriesSnapshot(orig.seriesId, orig.date) }, markDeleting)
+        : await sendWithPending({ action: "delete", id: orig.id, updatedAt: orig.updatedAt }, markDeleting);
       notifyFailure(res, t('opFailed'));
     }
 
